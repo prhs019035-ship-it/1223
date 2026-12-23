@@ -1,0 +1,1008 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>漢堡大師 Burger Master</title>
+  <!-- 載入 Tailwind CSS 與字體 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet">
+  <!-- 載入 Phaser 3 與 PixiJS -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.2/dist/pixi.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      background: linear-gradient(135deg, #2b1d14 0%, #4a2e1b 50%, #2b1d14 100%);
+      font-family: 'Noto Sans TC', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+      color: #fff;
+    }
+    #game-wrapper {
+      position: relative;
+      width: 100%;
+      max-width: 900px;
+      aspect-ratio: 900 / 600;
+      border-radius: 24px;
+      overflow: hidden;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.65), 0 0 0 4px #f59e0b;
+      background: #1f140e;
+    }
+    #phaser-container, #pixi-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    #phaser-container canvas, #pixi-overlay canvas {
+      width: 100% !important;
+      height: 100% !important;
+      display: block;
+    }
+    /* 上層 PixiJS 特效畫布不阻擋滑鼠與觸控 */
+    #pixi-overlay {
+      pointer-events: none;
+      z-index: 10;
+    }
+    /* 頂部 HUD 覆蓋資訊列 */
+    .hud-badge {
+      background: rgba(30, 20, 14, 0.78);
+      backdrop-filter: blur(6px);
+      border: 2px solid rgba(251, 191, 36, 0.55);
+      border-radius: 9999px;
+      padding: 4px 14px;
+      font-weight: 700;
+      font-size: 0.9rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    }
+    /* 自訂訊息提示框（取代 alert） */
+    #toast-overlay {
+      position: absolute;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    #toast-overlay.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(4px);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 頂部標題與操作說明 -->
+  <div class="w-full max-w-[900px] px-4 mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2">
+      <span class="text-3xl">🍔</span>
+      <div>
+        <h1 class="text-xl sm:text-2xl font-black tracking-wide text-amber-300 leading-none">漢堡大師 Burger Master</h1>
+        <p class="text-xs text-amber-100/80 mt-0.5">美味現做・限時挑戰</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-2">
+      <span class="hud-badge text-amber-300">🖱️ 點擊下方食材疊加</span>
+      <button id="mute-btn" class="hud-badge text-white hover:bg-amber-600/40 cursor-pointer transition">
+        🔊 音效：開
+      </button>
+    </div>
+  </div>
+
+  <!-- 雙畫布遊戲主容器 -->
+  <div id="game-wrapper">
+    <!-- 底層：Phaser 3 遊戲邏輯與互動畫布 -->
+    <div id="phaser-container"></div>
+    <!-- 上層：PixiJS 透明粒子與光效畫布 -->
+    <div id="pixi-overlay"></div>
+
+    <!-- 浮動提示訊息 -->
+    <div id="toast-overlay" class="px-5 py-2 rounded-full bg-amber-500 text-stone-950 font-black text-sm shadow-lg">
+      提示訊息
+    </div>
+  </div>
+
+  <!-- 底部快捷說明 -->
+  <div class="w-full max-w-[900px] px-4 mt-3 flex flex-wrap justify-between items-center text-xs text-amber-100/75 gap-2">
+    <div>規則：依照客人頭頂氣泡的<span class="text-amber-300 font-bold">由下至上順序</span>疊加食材，完成後點擊「出餐鈴 🔔」！</div>
+    <div>祝您開店愉快！</div>
+  </div>
+
+  <script>
+    /*************************************************************************
+     * 1. 全域共用常數與食材定義
+     *************************************************************************/
+    const GAME_W = 900;
+    const GAME_H = 600;
+
+    // 食材清單（由左至右排列，符合實際組裝順序）
+    const INGREDIENTS = [
+      { id: 'bun_bottom', name: '底麵包', emoji: '🍞', color: 0xe6a15c, height: 22, particleColor: 0xfde68a, sound: 'soft' },
+      { id: 'patty',      name: '牛肉排', emoji: '🥩', color: 0x6b351f, height: 20, particleColor: 0x9a3412, sound: 'sizzle' },
+      { id: 'cheese',     name: '起司片', emoji: '🧀', color: 0xfacc15, height: 10, particleColor: 0xfef08a, sound: 'soft' },
+      { id: 'lettuce',    name: '生菜',   emoji: '🥬', color: 0x4ade80, height: 14, particleColor: 0x22c55e, sound: 'crisp' },
+      { id: 'tomato',     name: '番茄片', emoji: '🍅', color: 0xef4444, height: 14, particleColor: 0xf87171, sound: 'crisp' },
+      { id: 'ketchup',    name: '番茄醬', emoji: '🔴', color: 0xdc2626, height: 8,  particleColor: 0xef4444, sound: 'squirt' },
+      { id: 'mustard',    name: '黃芥末', emoji: '🟡', color: 0xeab308, height: 8,  particleColor: 0xfacc15, sound: 'squirt' },
+      { id: 'bun_top',    name: '頂麵包', emoji: '🍔', color: 0xd9822b, height: 30, particleColor: 0xfcd34d, sound: 'soft' }
+    ];
+
+    const ING_MAP = Object.fromEntries(INGREDIENTS.map(item => [item.id, item]));
+
+    // 預設幾種經典漢堡菜單（由下到上順序）
+    const RECIPES = [
+      ['bun_bottom', 'patty', 'cheese', 'bun_top'],
+      ['bun_bottom', 'patty', 'lettuce', 'tomato', 'bun_top'],
+      ['bun_bottom', 'patty', 'cheese', 'ketchup', 'bun_top'],
+      ['bun_bottom', 'patty', 'cheese', 'lettuce', 'mustard', 'bun_top'],
+      ['bun_bottom', 'patty', 'tomato', 'lettuce', 'ketchup', 'bun_top'],
+      ['bun_bottom', 'patty', 'cheese', 'patty', 'ketchup', 'bun_top'],
+      ['bun_bottom', 'lettuce', 'patty', 'cheese', 'tomato', 'mustard', 'bun_top']
+    ];
+
+    const CUSTOMER_EMOJIS = ['😄', '🤓', '🤠', '😎', '👩', '👨', '🧑‍🍳', '🥳'];
+
+    /*************************************************************************
+     * 2. Web Audio API 簡易音效管理器（不依賴外部音檔）
+     *************************************************************************/
+    const SoundManager = {
+      ctx: null,
+      muted: false,
+      init() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      },
+      play(type) {
+        if (this.muted) return;
+        this.init();
+        if (!this.ctx) return;
+
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+
+        if (type === 'soft') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(110, now + 0.08);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.09);
+          osc.start(now);
+          osc.stop(now + 0.09);
+        } else if (type === 'crisp') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.exponentialRampToValueAtTime(880, now + 0.06);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.07);
+          osc.start(now);
+          osc.stop(now + 0.07);
+        } else if (type === 'sizzle') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(140, now);
+          osc.frequency.exponentialRampToValueAtTime(90, now + 0.11);
+          gain.gain.setValueAtTime(0.12, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+          osc.start(now);
+          osc.stop(now + 0.12);
+        } else if (type === 'squirt') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(600, now);
+          osc.frequency.exponentialRampToValueAtTime(240, now + 0.1);
+          gain.gain.setValueAtTime(0.2, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.11);
+          osc.start(now);
+          osc.stop(now + 0.11);
+        } else if (type === 'bell') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1046.5, now);
+          osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.08);
+          gain.gain.setValueAtTime(0.28, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+          osc.start(now);
+          osc.stop(now + 0.55);
+        } else if (type === 'error') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(160, now);
+          osc.frequency.linearRampToValueAtTime(110, now + 0.22);
+          gain.gain.setValueAtTime(0.22, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.24);
+          osc.start(now);
+          osc.stop(now + 0.24);
+        } else if (type === 'trash') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(300, now);
+          osc.frequency.exponentialRampToValueAtTime(80, now + 0.14);
+          gain.gain.setValueAtTime(0.2, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+          osc.start(now);
+          osc.stop(now + 0.15);
+        }
+      }
+    };
+
+    document.getElementById('mute-btn').addEventListener('click', () => {
+      SoundManager.muted = !SoundManager.muted;
+      document.getElementById('mute-btn').textContent = SoundManager.muted ? '🔇 音效：關' : '🔊 音效：開';
+    });
+
+    function showToast(msg) {
+      const el = document.getElementById('toast-overlay');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove('show'), 1400);
+    }
+
+    /*************************************************************************
+     * 3. EventBus（負責同步 Phaser 3 邏輯層 與 PixiJS 特效層）
+     *************************************************************************/
+    const EventBus = {
+      listeners: {},
+      on(event, fn) {
+        if (!this.listeners[event]) this.listeners[event] = [];
+        this.listeners[event].push(fn);
+      },
+      emit(event, payload) {
+        (this.listeners[event] || []).forEach(fn => fn(payload));
+      }
+    };
+
+    /*************************************************************************
+     * 4. PixiJS 上層透明特效引擎（負責粒子、飛濺、蒸氣、爆炸與發光浮動文字）
+     *************************************************************************/
+    function initPixiOverlay() {
+      const container = document.getElementById('pixi-overlay');
+      const app = new PIXI.Application({
+        width: GAME_W,
+        height: GAME_H,
+        backgroundAlpha: 0,
+        antialias: true,
+        resolution: Math.min(window.devicePixelRatio || 1, 2),
+        autoDensity: true
+      });
+      container.appendChild(app.view);
+
+      const particles = [];
+      const floatingTexts = [];
+      let flashAlpha = 0;
+      let flashColor = 0xffffff;
+
+      const flashRect = new PIXI.Graphics();
+      app.stage.addChild(flashRect);
+
+      // 生成單一粒子
+      function spawnParticle({ x, y, vx, vy, radius, color, life, gravity = 0.25, fade = true }) {
+        const g = new PIXI.Graphics();
+        g.beginFill(color);
+        g.drawCircle(0, 0, radius);
+        g.endFill();
+        g.x = x;
+        g.y = y;
+        app.stage.addChild(g);
+        particles.push({ g, vx, vy, life, maxLife: life, gravity, fade });
+      }
+
+      // 生成星星粒子
+      function spawnStar(x, y, color) {
+        const g = new PIXI.Graphics();
+        g.beginFill(color);
+        const spikes = 5, outerR = 11, innerR = 5;
+        let rot = Math.PI / 2 * 3;
+        const step = Math.PI / spikes;
+        g.moveTo(0, -outerR);
+        for (let i = 0; i < spikes; i++) {
+          g.lineTo(Math.cos(rot) * outerR, Math.sin(rot) * outerR);
+          rot += step;
+          g.lineTo(Math.cos(rot) * innerR, Math.sin(rot) * innerR);
+          rot += step;
+        }
+        g.closePath();
+        g.endFill();
+        g.x = x;
+        g.y = y;
+        app.stage.addChild(g);
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 3 + Math.random() * 6;
+        particles.push({
+          g,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 2.5,
+          life: 45 + Math.random() * 20,
+          maxLife: 65,
+          gravity: 0.16,
+          fade: true,
+          spin: (Math.random() - 0.5) * 0.25
+        });
+      }
+
+      // 生成發光浮動文字
+      function spawnFloatingText(x, y, text, color = '#fde047', size = 28) {
+        const style = new PIXI.TextStyle({
+          fontFamily: 'Noto Sans TC, sans-serif',
+          fontSize: size,
+          fontWeight: '900',
+          fill: color,
+          stroke: '#1c1917',
+          strokeThickness: 6,
+          dropShadow: true,
+          dropShadowColor: color,
+          dropShadowBlur: 12,
+          dropShadowDistance: 0
+        });
+        const t = new PIXI.Text(text, style);
+        t.anchor.set(0.5);
+        t.x = x;
+        t.y = y;
+        app.stage.addChild(t);
+        floatingTexts.push({ t, vy: -2.2, life: 60, maxLife: 60 });
+      }
+
+      // 監聽來自 Phaser 的遊戲事件
+      EventBus.on('ingredient_added', ({ x, y, color, isSauce }) => {
+        const count = isSauce ? 14 : 9;
+        for (let i = 0; i < count; i++) {
+          const angle = (Math.random() - 0.5) * Math.PI * 1.4 - Math.PI / 2;
+          const speed = (isSauce ? 3.5 : 2) + Math.random() * 3.5;
+          spawnParticle({
+            x: x + (Math.random() - 0.5) * 40,
+            y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            radius: isSauce ? 4 + Math.random() * 3.5 : 3 + Math.random() * 3,
+            color,
+            life: 26 + Math.random() * 14,
+            gravity: isSauce ? 0.32 : 0.22
+          });
+        }
+      });
+
+      EventBus.on('order_success', ({ x, y, scoreGain, combo }) => {
+        flashColor = 0xfef08a;
+        flashAlpha = 0.28;
+        for (let i = 0; i < 22; i++) {
+          spawnStar(x, y, i % 2 === 0 ? 0xfacc15 : 0xffffff);
+        }
+        for (let i = 0; i < 16; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 2.5 + Math.random() * 5.5;
+          spawnParticle({
+            x, y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - 2,
+            radius: 5 + Math.random() * 3,
+            color: i % 3 === 0 ? 0x4ade80 : 0xfbbf24,
+            life: 40 + Math.random() * 20,
+            gravity: 0.18
+          });
+        }
+        const label = combo >= 2 ? `PERFECT! +${scoreGain}  COMBO x${combo}!` : `PERFECT! +${scoreGain}`;
+        spawnFloatingText(x, y - 60, label, '#fde047', combo >= 2 ? 32 : 28);
+      });
+
+      EventBus.on('order_fail', ({ x, y, text }) => {
+        flashColor = 0xef4444;
+        flashAlpha = 0.32;
+        for (let i = 0; i < 12; i++) {
+          spawnParticle({
+            x: x + (Math.random() - 0.5) * 60,
+            y,
+            vx: (Math.random() - 0.5) * 5,
+            vy: -2 - Math.random() * 3,
+            radius: 4 + Math.random() * 3,
+            color: 0xf87171,
+            life: 30,
+            gravity: 0.25
+          });
+        }
+        spawnFloatingText(x, y - 50, text || '出餐錯誤!', '#f87171', 28);
+      });
+
+      EventBus.on('customer_steam', ({ x, y }) => {
+        spawnParticle({
+          x: x + (Math.random() - 0.5) * 32,
+          y: y - 24,
+          vx: (Math.random() - 0.5) * 0.8,
+          vy: -1.4 - Math.random() * 1.2,
+          radius: 5 + Math.random() * 5,
+          color: 0xffffff,
+          life: 35,
+          gravity: -0.02
+        });
+      });
+
+      // PixiJS 渲染更新迴圈
+      app.ticker.add(() => {
+        if (flashAlpha > 0.01) {
+          flashRect.clear();
+          flashRect.beginFill(flashColor, flashAlpha);
+          flashRect.drawRect(0, 0, GAME_W, GAME_H);
+          flashRect.endFill();
+          flashAlpha *= 0.88;
+        } else {
+          flashRect.clear();
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.g.x += p.vx;
+          p.g.y += p.vy;
+          p.vy += p.gravity;
+          if (p.spin) p.g.rotation += p.spin;
+          p.life--;
+          if (p.fade) p.g.alpha = Math.max(0, p.life / p.maxLife);
+          if (p.life <= 0) {
+            app.stage.removeChild(p.g);
+            p.g.destroy();
+            particles.splice(i, 1);
+          }
+        }
+
+        for (let i = floatingTexts.length - 1; i >= 0; i--) {
+          const ft = floatingTexts[i];
+          ft.t.y += ft.vy;
+          ft.vy *= 0.96;
+          ft.life--;
+          ft.t.alpha = Math.max(0, ft.life / ft.maxLife);
+          if (ft.life <= 0) {
+            app.stage.removeChild(ft.t);
+            ft.t.destroy();
+            floatingTexts.splice(i, 1);
+          }
+        }
+      });
+    }
+
+    /*************************************************************************
+     * 5. Phaser 3 遊戲場景：開始畫面、主遊戲、結算畫面
+     *************************************************************************/
+    class TitleScene extends Phaser.Scene {
+      constructor() { super('TitleScene'); }
+      create() {
+        // 暖色餐廳背景
+        const bg = this.add.graphics();
+        bg.fillGradientStyle(0x451a03, 0x451a03, 0x78350f, 0x78350f, 1);
+        bg.fillRect(0, 0, GAME_W, GAME_H);
+
+        // 裝飾性條紋棚架
+        for (let i = 0; i < 12; i++) {
+          bg.fillStyle(i % 2 === 0 ? 0xdc2626 : 0xfef3c7, 0.9);
+          bg.fillRect(i * (GAME_W / 12), 0, GAME_W / 12, 42);
+        }
+
+        this.add.text(GAME_W / 2, 165, '🍔', { fontSize: '92px' }).setOrigin(0.5);
+        this.add.text(GAME_W / 2, 265, '漢堡大師 BURGER MASTER', {
+          fontFamily: 'Noto Sans TC', fontSize: '40px', fontStyle: 'bold',
+          color: '#fde047', stroke: '#29150b', strokeThickness: 8
+        }).setOrigin(0.5);
+
+        this.add.text(GAME_W / 2, 325, '依照客人頭頂氣泡的順序，由下至上快速疊加漢堡吧！', {
+          fontFamily: 'Noto Sans TC', fontSize: '20px', color: '#fef3c7'
+        }).setOrigin(0.5);
+
+        // 開始按鈕
+        const btn = this.add.container(GAME_W / 2, 425);
+        const btnBg = this.add.graphics();
+        btnBg.fillStyle(0xf59e0b, 1);
+        btnBg.fillRoundedRect(-120, -34, 240, 68, 34);
+        btnBg.lineStyle(4, 0xfef08a, 1);
+        btnBg.strokeRoundedRect(-120, -34, 240, 68, 34);
+        const btnText = this.add.text(0, 0, '開始營業 ▶', {
+          fontFamily: 'Noto Sans TC', fontSize: '28px', fontStyle: 'bold', color: '#29150b'
+        }).setOrigin(0.5);
+        btn.add([btnBg, btnText]);
+        btn.setSize(240, 68);
+        btn.setInteractive({ useHandCursor: true });
+
+        btn.on('pointerover', () => {
+          this.tweens.add({ targets: btn, scale: 1.07, duration: 120 });
+        });
+        btn.on('pointerout', () => {
+          this.tweens.add({ targets: btn, scale: 1.0, duration: 120 });
+        });
+        btn.on('pointerdown', () => {
+          SoundManager.init();
+          SoundManager.play('bell');
+          this.scene.start('GameScene');
+        });
+      }
+    }
+
+    class GameScene extends Phaser.Scene {
+      constructor() { super('GameScene'); }
+
+      create() {
+        this.score = 0;
+        this.combo = 0;
+        this.lives = 3;
+        this.burgerStack = [];
+        this.burgerSprites = [];
+        this.currentOrder = [];
+        this.maxPatience = 22;
+        this.patience = this.maxPatience;
+        this.steamTimer = 0;
+        this.servedCount = 0;
+
+        this.drawBackground();
+        this.createHUD();
+        this.createCustomerArea();
+        this.createPlateArea();
+        this.createControls();
+        this.createIngredientBar();
+
+        this.spawnNextCustomer();
+      }
+
+      drawBackground() {
+        const bg = this.add.graphics();
+        // 上半部牆面
+        bg.fillStyle(0xfff7ed, 1);
+        bg.fillRect(0, 0, GAME_W, 240);
+        // 遮陽棚條紋
+        for (let i = 0; i < 12; i++) {
+          bg.fillStyle(i % 2 === 0 ? 0xdc2626 : 0xfef3c7, 1);
+          bg.fillRect(i * (GAME_W / 12), 0, GAME_W / 12, 32);
+        }
+        // 中央木紋櫃檯
+        bg.fillStyle(0x92400e, 1);
+        bg.fillRect(0, 240, GAME_W, 225);
+        bg.fillStyle(0xb45309, 1);
+        bg.fillRect(0, 240, GAME_W, 18);
+        // 下方不鏽鋼備料區
+        bg.fillStyle(0x292524, 1);
+        bg.fillRect(0, 465, GAME_W, 135);
+        bg.fillStyle(0x57534e, 1);
+        bg.fillRect(0, 465, GAME_W, 8);
+      }
+
+      createHUD() {
+        // 分數板
+        const scoreBg = this.add.graphics();
+        scoreBg.fillStyle(0x1c1917, 0.85);
+        scoreBg.fillRoundedRect(20, 44, 190, 46, 14);
+        scoreBg.lineStyle(2, 0xfbbf24, 1);
+        scoreBg.strokeRoundedRect(20, 44, 190, 46, 14);
+        this.scoreText = this.add.text(36, 67, '💰 $0', {
+          fontFamily: 'Noto Sans TC', fontSize: '22px', fontStyle: 'bold', color: '#fde047'
+        }).setOrigin(0, 0.5);
+
+        // 生命與連擊
+        const lifeBg = this.add.graphics();
+        lifeBg.fillStyle(0x1c1917, 0.85);
+        lifeBg.fillRoundedRect(GAME_W - 210, 44, 190, 46, 14);
+        lifeBg.lineStyle(2, 0xf87171, 1);
+        lifeBg.strokeRoundedRect(GAME_W - 210, 44, 190, 46, 14);
+        this.lifeText = this.add.text(GAME_W - 115, 67, '❤️❤️❤️', {
+          fontFamily: 'Noto Sans TC', fontSize: '20px'
+        }).setOrigin(0.5);
+
+        this.comboText = this.add.text(GAME_W - 115, 108, '', {
+          fontFamily: 'Noto Sans TC', fontSize: '18px', fontStyle: 'bold', color: '#d97706'
+        }).setOrigin(0.5);
+      }
+
+      createCustomerArea() {
+        this.customerGroup = this.add.container(270, 168);
+        this.customerEmoji = this.add.text(0, 0, '😄', { fontSize: '90px' }).setOrigin(0.5);
+        this.customerGroup.add(this.customerEmoji);
+
+        // 訂單氣泡容器
+        this.bubbleGroup = this.add.container(515, 145);
+        this.bubbleBg = this.add.graphics();
+        this.bubbleBg.fillStyle(0xffffff, 1);
+        this.bubbleBg.fillRoundedRect(-175, -72, 350, 140, 22);
+        this.bubbleBg.lineStyle(4, 0x22c55e, 1);
+        this.bubbleBg.strokeRoundedRect(-175, -72, 350, 140, 22);
+        this.bubbleGroup.add(this.bubbleBg);
+
+        this.bubbleTitle = this.add.text(0, -52, '客人訂單（由下 ↑ 到上）', {
+          fontFamily: 'Noto Sans TC', fontSize: '13px', fontStyle: 'bold', color: '#57534e'
+        }).setOrigin(0.5);
+        this.bubbleGroup.add(this.bubbleTitle);
+
+        // 耐心條底槽
+        const barBg = this.add.graphics();
+        barBg.fillStyle(0xe5e7eb, 1);
+        barBg.fillRoundedRect(-150, 46, 300, 12, 6);
+        this.bubbleGroup.add(barBg);
+
+        this.patienceBar = this.add.graphics();
+        this.bubbleGroup.add(this.patienceBar);
+
+        this.orderIconsGroup = this.add.container(0, -2);
+        this.bubbleGroup.add(this.orderIconsGroup);
+      }
+
+      createPlateArea() {
+        this.plateX = GAME_W / 2;
+        this.plateY = 398;
+
+        const plate = this.add.graphics();
+        plate.fillStyle(0x000000, 0.25);
+        plate.fillEllipse(this.plateX, this.plateY + 12, 230, 48);
+        plate.fillStyle(0xf5f5f4, 1);
+        plate.fillEllipse(this.plateX, this.plateY, 220, 44);
+        plate.lineStyle(4, 0xd6d3d1, 1);
+        plate.strokeEllipse(this.plateX, this.plateY, 220, 44);
+
+        this.burgerContainer = this.add.container(this.plateX, this.plateY);
+      }
+
+      createControls() {
+        // 垃圾桶（重做）
+        const trashBtn = this.add.container(140, 365);
+        const tBg = this.add.graphics();
+        tBg.fillStyle(0xef4444, 1);
+        tBg.fillRoundedRect(-64, -40, 128, 80, 18);
+        tBg.lineStyle(3, 0xfecaca, 1);
+        tBg.strokeRoundedRect(-64, -40, 128, 80, 18);
+        const tIcon = this.add.text(0, -10, '🗑️', { fontSize: '30px' }).setOrigin(0.5);
+        const tLabel = this.add.text(0, 22, '清空重做', {
+          fontFamily: 'Noto Sans TC', fontSize: '15px', fontStyle: 'bold', color: '#fff'
+        }).setOrigin(0.5);
+        trashBtn.add([tBg, tIcon, tLabel]);
+        trashBtn.setSize(128, 80);
+        trashBtn.setInteractive({ useHandCursor: true });
+        trashBtn.on('pointerover', () => this.tweens.add({ targets: trashBtn, scale: 1.07, duration: 100 }));
+        trashBtn.on('pointerout', () => this.tweens.add({ targets: trashBtn, scale: 1, duration: 100 }));
+        trashBtn.on('pointerdown', () => this.clearBurger(true));
+
+        // 出餐鈴
+        const bellBtn = this.add.container(GAME_W - 140, 365);
+        const bBg = this.add.graphics();
+        bBg.fillStyle(0x16a34a, 1);
+        bBg.fillRoundedRect(-72, -44, 144, 88, 22);
+        bBg.lineStyle(4, 0x86efac, 1);
+        bBg.strokeRoundedRect(-72, -44, 144, 88, 22);
+        const bIcon = this.add.text(0, -12, '🔔', { fontSize: '34px' }).setOrigin(0.5);
+        const bLabel = this.add.text(0, 24, '出餐結帳！', {
+          fontFamily: 'Noto Sans TC', fontSize: '16px', fontStyle: 'bold', color: '#fff'
+        }).setOrigin(0.5);
+        bellBtn.add([bBg, bIcon, bLabel]);
+        bellBtn.setSize(144, 88);
+        bellBtn.setInteractive({ useHandCursor: true });
+        bellBtn.on('pointerover', () => this.tweens.add({ targets: bellBtn, scale: 1.08, duration: 100 }));
+        bellBtn.on('pointerout', () => this.tweens.add({ targets: bellBtn, scale: 1, duration: 100 }));
+        bellBtn.on('pointerdown', () => this.submitOrder());
+      }
+
+      createIngredientBar() {
+        const count = INGREDIENTS.length;
+        const margin = 22;
+        const gap = 10;
+        const cardW = (GAME_W - margin * 2 - gap * (count - 1)) / count;
+        const cardH = 98;
+        const y = 532;
+
+        INGREDIENTS.forEach((ing, idx) => {
+          const x = margin + cardW / 2 + idx * (cardW + gap);
+          const card = this.add.container(x, y);
+
+          const bg = this.add.graphics();
+          bg.fillStyle(0x44403c, 1);
+          bg.fillRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 16);
+          bg.lineStyle(3, ing.color, 1);
+          bg.strokeRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 16);
+
+          const icon = this.add.text(0, -14, ing.emoji, { fontSize: '38px' }).setOrigin(0.5);
+          const name = this.add.text(0, 28, ing.name, {
+            fontFamily: 'Noto Sans TC', fontSize: '14px', fontStyle: 'bold', color: '#fafaf9'
+          }).setOrigin(0.5);
+
+          card.add([bg, icon, name]);
+          card.setSize(cardW, cardH);
+          card.setInteractive({ useHandCursor: true });
+
+          card.on('pointerover', () => {
+            this.tweens.add({ targets: card, y: y - 8, scale: 1.06, duration: 100 });
+          });
+          card.on('pointerout', () => {
+            this.tweens.add({ targets: card, y, scale: 1, duration: 100 });
+          });
+          card.on('pointerdown', () => {
+            this.addIngredient(ing);
+            this.tweens.add({ targets: card, scale: 0.92, duration: 60, yoyo: true });
+          });
+        });
+      }
+
+      spawnNextCustomer() {
+        this.clearBurger(false);
+        this.currentOrder = Phaser.Utils.Array.GetRandom(RECIPES).slice();
+        this.maxPatience = Math.max(12, 22 - this.servedCount * 0.6);
+        this.patience = this.maxPatience;
+
+        this.customerEmoji.setText(Phaser.Utils.Array.GetRandom(CUSTOMER_EMOJIS));
+        this.customerGroup.x = -80;
+        this.tweens.add({
+          targets: this.customerGroup,
+          x: 270,
+          duration: 380,
+          ease: 'Back.easeOut'
+        });
+
+        this.orderIconsGroup.removeAll(true);
+        const total = this.currentOrder.length;
+        const step = Math.min(44, 290 / total);
+        const startX = -((total - 1) * step) / 2;
+
+        this.currentOrder.forEach((id, i) => {
+          const ing = ING_MAP[id];
+          const chip = this.add.container(startX + i * step, 0);
+          const cBg = this.add.graphics();
+          cBg.fillStyle(0xfef3c7, 1);
+          cBg.fillRoundedRect(-19, -22, 38, 44, 10);
+          cBg.lineStyle(2, ing.color, 1);
+          cBg.strokeRoundedRect(-19, -22, 38, 44, 10);
+          const cIcon = this.add.text(0, 0, ing.emoji, { fontSize: '24px' }).setOrigin(0.5);
+          chip.add([cBg, cIcon]);
+          this.orderIconsGroup.add(chip);
+        });
+      }
+
+      addIngredient(ing) {
+        if (this.burgerStack.length >= 10) {
+          showToast('漢堡太高啦！請先出餐或清空重做');
+          return;
+        }
+        SoundManager.play(ing.sound);
+        this.burgerStack.push(ing.id);
+
+        // 計算當前疊加高度
+        let totalH = 0;
+        for (let i = 0; i < this.burgerStack.length - 1; i++) {
+          totalH += ING_MAP[this.burgerStack[i]].height * 0.85;
+        }
+        const targetY = -totalH;
+
+        const g = this.add.graphics();
+        this.drawIngredientLayer(g, ing);
+        g.y = targetY - 60;
+        g.scaleY = 1.25;
+        g.scaleX = 0.85;
+        this.burgerContainer.add(g);
+        this.burgerSprites.push(g);
+
+        // Q 彈掉落動畫
+        this.tweens.add({
+          targets: g,
+          y: targetY,
+          scaleX: 1,
+          scaleY: 1,
+          duration: 180,
+          ease: 'Bounce.easeOut'
+        });
+
+        // 通知 PixiJS 噴發對應粒子
+        EventBus.emit('ingredient_added', {
+          x: this.plateX,
+          y: this.plateY + targetY - 6,
+          color: ing.particleColor,
+          isSauce: ing.id === 'ketchup' || ing.id === 'mustard'
+        });
+      }
+
+      drawIngredientLayer(g, ing) {
+        if (ing.id === 'bun_bottom') {
+          g.fillStyle(ing.color, 1);
+          g.fillRoundedRect(-72, -16, 144, 24, 10);
+          g.fillStyle(0xc6803e, 1);
+          g.fillRoundedRect(-72, -4, 144, 12, 8);
+        } else if (ing.id === 'bun_top') {
+          g.fillStyle(ing.color, 1);
+          g.fillEllipse(0, -10, 146, 48);
+          // 芝麻點綴
+          g.fillStyle(0xfef3c7, 1);
+          [[-32, -18], [-10, -24], [14, -22], [35, -16], [0, -12]].forEach(([sx, sy]) => {
+            g.fillEllipse(sx, sy, 6, 4);
+          });
+        } else if (ing.id === 'patty') {
+          g.fillStyle(ing.color, 1);
+          g.fillRoundedRect(-74, -14, 148, 22, 10);
+        } else if (ing.id === 'cheese') {
+          g.fillStyle(ing.color, 1);
+          g.fillRoundedRect(-76, -8, 152, 12, 4);
+          g.fillTriangle(-50, 4, -36, 4, -43, 14);
+          g.fillTriangle(30, 4, 46, 4, 38, 14);
+        } else if (ing.id === 'lettuce') {
+          g.fillStyle(ing.color, 1);
+          for (let i = -3; i <= 3; i++) {
+            g.fillCircle(i * 22, -4, 14);
+          }
+        } else if (ing.id === 'tomato') {
+          g.fillStyle(ing.color, 1);
+          g.fillRoundedRect(-64, -10, 128, 14, 6);
+        } else if (ing.id === 'ketchup' || ing.id === 'mustard') {
+          g.lineStyle(7, ing.color, 1);
+          g.beginPath();
+          g.moveTo(-60, -4);
+          g.lineTo(-30, -8);
+          g.lineTo(0, -2);
+          g.lineTo(30, -8);
+          g.lineTo(60, -4);
+          g.strokePath();
+        }
+      }
+
+      clearBurger(playSound = true) {
+        if (playSound && this.burgerStack.length > 0) {
+          SoundManager.play('trash');
+          showToast('已清空盤子，請重新組裝');
+        }
+        this.burgerStack = [];
+        this.burgerSprites.forEach(s => s.destroy());
+        this.burgerSprites = [];
+      }
+
+      submitOrder() {
+        if (this.burgerStack.length === 0) {
+          showToast('盤子還是空的喔！先放食材吧');
+          return;
+        }
+        const isMatch =
+          this.burgerStack.length === this.currentOrder.length &&
+          this.burgerStack.every((id, idx) => id === this.currentOrder[idx]);
+
+        if (isMatch) {
+          SoundManager.play('bell');
+          this.combo++;
+          this.servedCount++;
+          const tip = Math.floor((this.patience / this.maxPatience) * 50);
+          const gain = (100 + tip) * (this.combo >= 2 ? Math.min(this.combo, 4) : 1);
+          this.score += gain;
+          this.updateHUD();
+
+          EventBus.emit('order_success', {
+            x: this.plateX,
+            y: this.plateY - 60,
+            scoreGain: gain,
+            combo: this.combo
+          });
+
+          this.spawnNextCustomer();
+        } else {
+          this.handleFail('配料或順序錯囉！');
+        }
+      }
+
+      handleFail(reason) {
+        SoundManager.play('error');
+        this.combo = 0;
+        this.lives--;
+        this.updateHUD();
+        this.cameras.main.shake(180, 0.01);
+
+        EventBus.emit('order_fail', {
+          x: this.plateX,
+          y: this.plateY - 60,
+          text: reason
+        });
+
+        if (this.lives <= 0) {
+          this.time.delayedCall(600, () => {
+            this.scene.start('GameOverScene', { score: this.score, served: this.servedCount });
+          });
+        } else {
+          this.clearBurger(false);
+        }
+      }
+
+      updateHUD() {
+        this.scoreText.setText(`💰 $${this.score}`);
+        this.lifeText.setText('❤️'.repeat(Math.max(0, this.lives)) + '🖤'.repeat(Math.max(0, 3 - this.lives)));
+        this.comboText.setText(this.combo >= 2 ? `🔥 COMBO x${this.combo}` : '');
+      }
+
+      update(_, delta) {
+        const dt = delta / 1000;
+        this.patience -= dt;
+        const ratio = Math.max(0, this.patience / this.maxPatience);
+
+        // 繪製動態變色耐心進度條
+        const color = ratio > 0.5 ? 0x22c55e : ratio > 0.25 ? 0xf59e0b : 0xef4444;
+        this.patienceBar.clear();
+        this.patienceBar.fillStyle(color, 1);
+        this.patienceBar.fillRoundedRect(-150, 46, 300 * ratio, 12, 6);
+
+        // 耐心低於 25% 時通知 PixiJS 冒白色蒸氣
+        if (ratio < 0.25) {
+          this.steamTimer += dt;
+          if (this.steamTimer > 0.14) {
+            this.steamTimer = 0;
+            EventBus.emit('customer_steam', { x: this.customerGroup.x, y: this.customerGroup.y - 25 });
+          }
+        }
+
+        if (this.patience <= 0) {
+          this.handleFail('客人等太久生氣了！');
+          if (this.lives > 0) this.spawnNextCustomer();
+        }
+      }
+    }
+
+    class GameOverScene extends Phaser.Scene {
+      constructor() { super('GameOverScene'); }
+      init(data) {
+        this.finalScore = data.score || 0;
+        this.served = data.served || 0;
+      }
+      create() {
+        const bg = this.add.graphics();
+        bg.fillGradientStyle(0x1c1917, 0x1c1917, 0x451a03, 0x451a03, 1);
+        bg.fillRect(0, 0, GAME_W, GAME_H);
+
+        this.add.text(GAME_W / 2, 160, '今日打烊！', {
+          fontFamily: 'Noto Sans TC', fontSize: '48px', fontStyle: 'bold', color: '#fde047'
+        }).setOrigin(0.5);
+
+        this.add.text(GAME_W / 2, 250, `總營收：$${this.finalScore}`, {
+          fontFamily: 'Noto Sans TC', fontSize: '34px', fontStyle: 'bold', color: '#4ade80'
+        }).setOrigin(0.5);
+
+        this.add.text(GAME_W / 2, 310, `成功服務客人：${this.served} 位`, {
+          fontFamily: 'Noto Sans TC', fontSize: '22px', color: '#fef3c7'
+        }).setOrigin(0.5);
+
+        const btn = this.add.container(GAME_W / 2, 415);
+        const btnBg = this.add.graphics();
+        btnBg.fillStyle(0xf59e0b, 1);
+        btnBg.fillRoundedRect(-120, -32, 240, 64, 32);
+        const btnText = this.add.text(0, 0, '再玩一次 🔄', {
+          fontFamily: 'Noto Sans TC', fontSize: '26px', fontStyle: 'bold', color: '#29150b'
+        }).setOrigin(0.5);
+        btn.add([btnBg, btnText]);
+        btn.setSize(240, 64);
+        btn.setInteractive({ useHandCursor: true });
+        btn.on('pointerdown', () => {
+          SoundManager.play('bell');
+          this.scene.start('GameScene');
+        });
+      }
+    }
+
+    /*************************************************************************
+     * 6. 啟動遊戲（雙引擎同步初始化）
+     *************************************************************************/
+    window.addEventListener('load', () => {
+      initPixiOverlay();
+
+      new Phaser.Game({
+        type: Phaser.AUTO,
+        width: GAME_W,
+        height: GAME_H,
+        parent: 'phaser-container',
+        backgroundColor: '#1f140e',
+        scale: {
+          mode: Phaser.Scale.FIT,
+          autoCenter: Phaser.Scale.CENTER_BOTH
+        },
+        scene: [TitleScene, GameScene, GameOverScene]
+      });
+    });
+  </script>
+</body>
+</html>
